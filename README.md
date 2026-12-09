@@ -50,6 +50,8 @@ python -m http.server 8000
 - 全部原生 HTML / CSS / JavaScript，**无框架、无构建步骤、无第三方运行时依赖**
 - 所有图表由 Canvas 2D 手绘（组成环图、GC 曲线、ORF 轨道、质粒图、点阵图）
 - ORF 预测：对每个阅读框预计算 `nextStop` 数组，整体 O(n)
+- **环状序列**：ORF 双份扫描、GC 窗口环绕取样，跨原点的基因/曲线不会被漏掉
+- **输入安全**：FASTA 的序列名与描述一律转义后再进入 DOM（避免 HTML 注入）
 - 比对：完整 DP 矩阵 + 回溯，全局比对补齐边界空位
 - 密码子统计：RSCU、GC3s、ENC（Wright 1990 公式）均独立实现
 

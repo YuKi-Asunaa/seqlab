@@ -10,6 +10,8 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const pctS = (v, d = 1) => (v * 100).toFixed(d) + '%';
+/** 转义不可信文本（序列名/描述来自用户粘贴的 FASTA） */
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function canvasCtx(canvas) {
   const rect = canvas.parentElement.getBoundingClientRect();
@@ -221,15 +223,18 @@ function gcOf(s) {
   return n ? (g + c) / n : 0;
 }
 
-function gcSeries(seq, win) {
+function gcSeries(seq, win, circular) {
   const n = seq.length;
   win = Math.min(win, n);
   const step = Math.max(1, Math.floor(win / 4));
   const pts = [];
-  for (let s = 0; s + win <= n; s += step) {
+  // 环状序列窗口跨原点：尾部接上开头的 win 个碱基
+  const src = circular ? seq + seq.slice(0, win) : seq;
+  const lastStart = circular ? n - 1 : n - win;
+  for (let s = 0; s <= lastStart; s += step) {
     let g = 0, c = 0;
     for (let i = s; i < s + win; i++) {
-      const ch = seq[i];
+      const ch = src[i];
       if (ch === 'G') g++; else if (ch === 'C') c++;
     }
     const gc = (g + c) / win;
@@ -247,13 +252,15 @@ function gcSeries(seq, win) {
 }
 
 /* ---------------- ORF 预测 ---------------- */
-function findORFs(seq, minAA) {
+function findORFs(seq, minAA, circular) {
   const out = [];
   const len = seq.length;
   const minCodons = Math.max(1, minAA);
+  const rc = revComp(seq);
+  // 环状序列双份扫描，让跨原点的终止密码子可见
   const sides = [
-    { strand: '+', s: seq },
-    { strand: '-', s: revComp(seq) },
+    { strand: '+', s: circular ? seq + seq : seq },
+    { strand: '-', s: circular ? rc + rc : rc },
   ];
   for (const side of sides) {
     const s = side.s;
@@ -271,16 +278,24 @@ function findORFs(seq, minAA) {
 
       for (let k = 0; k < K; k++) {
         if (aa[k] !== 'M') continue;
+        const pStart = frame + k * 3;            // 该链 0-based
+        if (circular && pStart >= len) break;    // 起点只取第一份，避免重复
         const stop = nextStop[k + 1];
         if (stop >= K) continue;                 // 无终止子
         const nCod = stop - k;                   // 不含终止密码子
         if (nCod < minCodons) continue;
-        const pStart = frame + k * 3;            // 该链 0-based
         const pEnd = frame + stop * 3 + 3;       // 含终止密码子，exclusive
+        if (pEnd - pStart > len) continue;       // 不允许绕两圈
         const nt = s.slice(pStart, pEnd);
         let start1, end1;
-        if (side.strand === '+') { start1 = pStart + 1; end1 = pEnd; }
-        else { start1 = len - pEnd + 1; end1 = len - pStart; }
+        if (side.strand === '+') {
+          start1 = pStart + 1;
+          end1 = pEnd > len ? pEnd - len : pEnd;
+        } else {
+          start1 = len - ((pEnd - 1) % len);
+          end1 = len - (pStart % len);
+        }
+        const wrap = start1 > end1;              // 跨原点标记
         const protein = nt.slice(0, nCod * 3).match(/.{3}/g).map((c) => CODON_AA[c]).join('');
         let g3 = 0, n3 = 0;
         for (let i = 2; i < nCod * 3; i += 3) {
@@ -293,6 +308,7 @@ function findORFs(seq, minAA) {
           strand: side.strand,
           frame: frame + 1,
           start1, end1,
+          wrap,
           bp: pEnd - pStart,
           aa: nCod,
           nt,
@@ -366,7 +382,7 @@ function drawComposition(ctx, w, h, st) {
   }
 }
 
-function drawGCChart(ctx, w, h, series, meanGC) {
+function drawGCChart(ctx, w, h, series, meanGC, totalLen) {
   if (!series.length) return;
   const padL = 34, padR = 10, padT = 10, padB = 18;
   const innerW = w - padL - padR;
@@ -449,7 +465,7 @@ function drawGCChart(ctx, w, h, series, meanGC) {
   ctx.fillStyle = '#8b9aaa';
   ctx.font = '9.5px "Cascadia Mono", Consolas, monospace';
   ctx.textAlign = 'center';
-  const total = series[n - 1].pos * 2;
+  const total = totalLen || series[n - 1].pos * 2;
   const step = niceStep(total, 6);
   for (let p = 0; p <= total; p += step) {
     const x = padL + (p / total) * innerW;
@@ -519,20 +535,25 @@ function renderOrfMap() {
       const frame = Number(lane[1]);
       for (const o of orfs) {
         if (o.strand !== strand || o.frame !== frame) continue;
-        const bar = document.createElement('div');
-        bar.className = 'orf-bar ' + (o.strand === '+' ? 'plus' : 'minus');
-        bar.style.left = ((o.start1 - 1) / len) * 100 + '%';
-        bar.style.width = Math.max(0.35, (o.bp / len) * 100) + '%';
-        bar.dataset.id = o.id;
-        if (state.selectedOrfId === o.id) bar.classList.add('sel');
-        bar.addEventListener('mousemove', (ev) => {
-          showTip(`<b>ORF #${o.id + 1}</b> · ${o.strand}${o.frame} 框<br>
-            位置 <span class="tt-mono">${fmt(o.start1)}–${fmt(o.end1)}</span><br>
-            长度 <span class="tt-mono">${fmt(o.bp)} bp / ${o.aa} aa</span>`, ev.clientX, ev.clientY);
-        });
-        bar.addEventListener('mouseleave', hideTip);
-        bar.addEventListener('click', () => selectOrf(o.id));
-        track.appendChild(bar);
+        // 跨原点 ORF 拆成两段绘制
+        const segs = o.wrap ? [[o.start1, len], [1, o.end1]] : [[o.start1, o.end1]];
+        for (const [a, b] of segs) {
+          if (b < a) continue;
+          const bar = document.createElement('div');
+          bar.className = 'orf-bar ' + (o.strand === '+' ? 'plus' : 'minus');
+          bar.style.left = ((a - 1) / len) * 100 + '%';
+          bar.style.width = Math.max(0.35, ((b - a + 1) / len) * 100) + '%';
+          bar.dataset.id = o.id;
+          if (state.selectedOrfId === o.id) bar.classList.add('sel');
+          bar.addEventListener('mousemove', (ev) => {
+            showTip(`<b>ORF #${o.id + 1}</b> · ${o.strand}${o.frame} 框${o.wrap ? ' · 跨原点' : ''}<br>
+              位置 <span class="tt-mono">${fmt(o.start1)}–${fmt(o.end1)}</span><br>
+              长度 <span class="tt-mono">${fmt(o.bp)} bp / ${o.aa} aa</span>`, ev.clientX, ev.clientY);
+          });
+          bar.addEventListener('mouseleave', hideTip);
+          bar.addEventListener('click', () => selectOrf(o.id));
+          track.appendChild(bar);
+        }
       }
     }
     row.appendChild(lab);
@@ -557,7 +578,7 @@ function renderOrfTable() {
       <td class="mono">${o.id + 1}</td>
       <td><span class="pill ${o.strand === '+' ? 'plus' : 'minus'}">${o.strand}${o.frame}</span></td>
       <td class="mono">${fmt(o.start1)}</td>
-      <td class="mono">${fmt(o.end1)}</td>
+      <td class="mono">${fmt(o.end1)}${o.wrap ? ' <span class="pill six" title="跨原点">↻</span>' : ''}</td>
       <td class="mono">${fmt(o.bp)} bp</td>
       <td class="mono">${o.aa} aa</td>
     </tr>`).join('');
@@ -585,7 +606,7 @@ function selectOrf(id) {
     const label = aa === '*' ? '■' : state.aa3 ? AA_NAMES[aa] || aa : aa;
     chips.push(`<span class="cod ${cls}"><span class="nt">${codon}</span><span class="aa">${label}</span></span>`);
   }
-  $('#orfMeta').textContent = `${o.strand}${o.frame} 框 · ${fmt(o.start1)}–${fmt(o.end1)} · ${o.aa} aa`;
+  $('#orfMeta').textContent = `${o.strand}${o.frame} 框 · ${fmt(o.start1)}–${fmt(o.end1)}${o.wrap ? '（跨原点）' : ''} · ${o.aa} aa`;
   $('#orfDetail').innerHTML = `
     <div class="orf-head">
       <span class="chip">长度 <b>${fmt(o.bp)} bp</b></span>
@@ -593,13 +614,14 @@ function selectOrf(id) {
       <span class="chip">GC3s <b>${pctS(o.gc3)}</b></span>
       <span class="chip">起始 <b>ATG</b></span>
       <span class="chip">终止 <b>${o.nt.slice(-3)}</b></span>
+      ${o.wrap ? '<span class="chip">位置 <b>跨原点</b></span>' : ''}
     </div>
     <div class="orf-seq${state.aa3 ? ' aa3' : ''}">${chips.join('')}${nCod > shown ? `<span class="hint" style="align-self:center;margin-left:8px">… 仅显示前 ${shown} 个密码子</span>` : ''}</div>
     <div class="row gap" style="margin-top:10px">
       <button class="btn ghost" id="btnAAToggle">${state.aa3 ? '显示 1 字母' : '显示 3 字母'}</button>
       <button class="btn ghost" id="btnCopyProt">复制蛋白序列</button>
       <button class="btn ghost" id="btnCopyNt">复制核苷酸序列</button>
-      <span class="hint">${rec ? rec.name : ''}</span>
+      <span class="hint">${rec ? esc(rec.name) : ''}</span>
     </div>`;
   $('#btnAAToggle').addEventListener('click', () => { state.aa3 = !state.aa3; selectOrf(id); });
   $('#btnCopyProt').addEventListener('click', () => copyText(o.protein));
@@ -1316,9 +1338,10 @@ function recStats(rec) {
 
 function getOrfs(rec) {
   const minAA = Number($('#minAA').value);
-  const key = rec.seq.length + ':' + minAA;
+  const circular = state.topology === 'circular';
+  const key = rec.seq.length + ':' + minAA + ':' + (circular ? 'C' : 'L');
   if (!rec._orfCache || rec._orfCache.key !== key) {
-    rec._orfCache = { key, list: findORFs(rec.seq, minAA) };
+    rec._orfCache = { key, list: findORFs(rec.seq, minAA, circular) };
   }
   return rec._orfCache.list;
 }
@@ -1393,7 +1416,10 @@ function refreshAll() {
   renderOrfMap();
   renderSiteTable();
   if (state.selectedOrfId != null) selectOrf(state.selectedOrfId);
-  else $('#orfDetail').innerHTML = '<p class="empty">当前参数下没有找到 ORF，可尝试降低最短长度。</p>';
+  else {
+    $('#orfMeta').textContent = '—';
+    $('#orfDetail').innerHTML = '<p class="empty">当前参数下没有找到 ORF，可尝试降低最短长度。</p>';
+  }
 
   renderActiveTab();
 }
@@ -1406,9 +1432,12 @@ function renderActiveTab() {
     const c1 = canvasCtx($('#compCanvas'));
     drawComposition(c1.ctx, c1.w, c1.h, st);
     const win = Number($('#gcWin').value);
-    if (!rec._gcs || rec._gcs.win !== win) rec._gcs = { win, data: gcSeries(rec.seq, win) };
+    const circular = state.topology === 'circular';
+    if (!rec._gcs || rec._gcs.win !== win || rec._gcs.circ !== circular) {
+      rec._gcs = { win, circ: circular, data: gcSeries(rec.seq, win, circular) };
+    }
     const c2 = canvasCtx($('#gcCanvas'));
-    drawGCChart(c2.ctx, c2.w, c2.h, rec._gcs.data, st.gc);
+    drawGCChart(c2.ctx, c2.w, c2.h, rec._gcs.data, st.gc, rec.seq.length);
     const c3 = canvasCtx($('#stripCanvas'));
     drawStrip(c3.ctx, c3.w, c3.h, rec.seq);
     $('#gcHint').textContent = `窗口 ${win} bp`;
@@ -1488,8 +1517,8 @@ function renderRecordList() {
     <li class="rec ${i === state.active ? 'active' : ''}" data-i="${i}">
       <span class="rec-idx">${i + 1}</span>
       <span class="rec-main">
-        <div class="rec-name">${r.name}</div>
-        <div class="rec-sub">${r.desc || (r.topology === 'circular' ? '环状' : '线性')}</div>
+        <div class="rec-name">${esc(r.name)}</div>
+        <div class="rec-sub">${esc(r.desc || (r.topology === 'circular' ? '环状' : '线性'))}</div>
       </span>
       <span class="rec-bp">${fmt(r.seq.length)}</span>
     </li>`).join('');
