@@ -2,6 +2,8 @@
 
 纯前端 DNA / 蛋白质序列分析工具。**零依赖、无构建、可离线**——双击 `index.html` 就能用。
 
+**在线演示**：<https://yuki-asunaa.github.io/seqlab/>
+
 <p align="center">
   <img src="assets/seqlab-overview.png" width="90%" alt="SeqLab 概览" />
 </p>
