@@ -1157,52 +1157,114 @@ function renderCodon() {
     </div>`).join('');
 }
 
-/* ---------------- 双序列比对 ---------------- */
+/* ---------------- 双序列比对（仿射 gap，Gotoh 1982） ---------------- */
+// 空位代价：长度 k 的 gap 罚 go + (k-1)*ge
+// 状态：0=M(对位) 1=X(a 对 gap) 2=Y(gap 对 b) 3=终止（仅局部模式）
 function alignPair(a, b, opt) {
   const n = a.length, m = b.length, W = m + 1;
   const size = (n + 1) * W;
-  const H = new Int32Array(size);
-  const T = new Uint8Array(size); // 1=diag 2=up 3=left
-  const gap = opt.gap, match = opt.match, mism = opt.mism;
+  const NEG = -1e9;
+  const match = opt.match, mism = opt.mism;
+  const go = opt.gapOpen, ge = opt.gapExtend;
   const local = opt.mode === 'local';
-  let best = { score: local ? 0 : -Infinity, i: n, j: m };
 
-  for (let j = 0; j <= m; j++) { H[j] = local ? 0 : j * gap; T[j] = 3; }
-  for (let i = 1; i <= n; i++) { H[i * W] = local ? 0 : i * gap; T[i * W] = 2; }
+  let M = new Int32Array(W), X = new Int32Array(W), Y = new Int32Array(W);
+  const Mp = new Int32Array(W), Xp = new Int32Array(W), Yp = new Int32Array(W);
+  const tM = new Uint8Array(size), tX = new Uint8Array(size), tY = new Uint8Array(size);
+
+  for (let j = 0; j <= m; j++) {
+    if (local) { M[j] = X[j] = Y[j] = 0; }
+    else if (j === 0) { M[j] = 0; X[j] = NEG; Y[j] = NEG; }
+    else { M[j] = NEG; X[j] = NEG; Y[j] = go + (j - 1) * ge; }
+    tM[j] = 3; tX[j] = 3; tY[j] = 2;
+  }
+
+  let bestScore = 0, bestI = n, bestJ = m, bestState = 0;
 
   for (let i = 1; i <= n; i++) {
-    const ai = a[i - 1];
-    const row = i * W, prev = (i - 1) * W;
+    Mp.set(M); Xp.set(X); Yp.set(Y);
+    if (local) { M[0] = X[0] = Y[0] = 0; }
+    else { M[0] = NEG; X[0] = go + (i - 1) * ge; Y[0] = NEG; }
+    tM[i * W] = 3; tX[i * W] = 1; tY[i * W] = 3;
+
     for (let j = 1; j <= m; j++) {
-      const d = H[prev + j - 1] + (ai === b[j - 1] ? match : mism);
-      let v = d, t = 1;
-      const u = H[prev + j] + gap;
-      if (u > v) { v = u; t = 2; }
-      const l = H[row + j - 1] + gap;
-      if (l > v) { v = l; t = 3; }
-      if (local && v < 0) { v = 0; t = 0; }
-      H[row + j] = v;
-      T[row + j] = t;
-      if (local && v > best.score) best = { score: v, i, j };
+      const idx = i * W + j;
+      const s = a[i - 1] === b[j - 1] ? match : mism;
+
+      // M：来自左上角任一状态
+      let bm = Mp[j - 1], sm = 0;
+      if (Xp[j - 1] > bm) { bm = Xp[j - 1]; sm = 1; }
+      if (Yp[j - 1] > bm) { bm = Yp[j - 1]; sm = 2; }
+      let mv = bm + s, ms = sm;
+      if (local) {
+        if (bm <= 0) ms = 3;            // 从 0 分处重新开始
+        if (mv <= 0) { mv = 0; ms = 3; }
+      }
+      M[j] = mv; tM[idx] = ms;
+
+      // X：来自上方（a[i] 对 gap）
+      let bx = Mp[j] + go, sx = 0;
+      if (Xp[j] + ge > bx) { bx = Xp[j] + ge; sx = 1; }
+      if (Yp[j] + go > bx) { bx = Yp[j] + go; sx = 2; }
+      let xv = bx, xs = sx;
+      if (local) {
+        if (Mp[j] <= 0 && Xp[j] <= 0 && Yp[j] <= 0) xs = 3;
+        if (xv <= 0) { xv = 0; xs = 3; }
+      }
+      X[j] = xv; tX[idx] = xs;
+
+      // Y：来自左方（gap 对 b[j]）
+      let by = M[j - 1] + go, sy = 0;
+      if (Y[j - 1] + ge > by) { by = Y[j - 1] + ge; sy = 2; }
+      if (X[j - 1] + go > by) { by = X[j - 1] + go; sy = 1; }
+      let yv = by, ys = sy;
+      if (local) {
+        if (M[j - 1] <= 0 && Y[j - 1] <= 0 && X[j - 1] <= 0) ys = 3;
+        if (yv <= 0) { yv = 0; ys = 3; }
+      }
+      Y[j] = yv; tY[idx] = ys;
+
+      if (local) {
+        if (M[j] > bestScore) { bestScore = M[j]; bestI = i; bestJ = j; bestState = 0; }
+        if (X[j] > bestScore) { bestScore = X[j]; bestI = i; bestJ = j; bestState = 1; }
+        if (Y[j] > bestScore) { bestScore = Y[j]; bestI = i; bestJ = j; bestState = 2; }
+      }
     }
   }
-  if (!local) best.score = H[n * W + m];
 
-  let i = best.i, j = best.j;
+  let st;
+  if (local) {
+    st = bestScore > 0 ? bestState : 3;
+  } else {
+    st = 0;
+    let bestV = M[m];
+    if (X[m] > bestV) { bestV = X[m]; st = 1; }
+    if (Y[m] > bestV) { bestV = Y[m]; st = 2; }
+    bestScore = bestV;
+  }
+
+  let i = local ? bestI : n;
+  let j = local ? bestJ : m;
   const ca = [], cb = [];
-  while (i > 0 && j > 0) {
-    const t = T[i * W + j];
-    if (t === 0) break;
-    if (t === 1) { ca.push(a[i - 1]); cb.push(b[j - 1]); i--; j--; }
-    else if (t === 2) { ca.push(a[i - 1]); cb.push('-'); i--; }
-    else { ca.push('-'); cb.push(b[j - 1]); j--; }
+  while (i > 0 && j > 0 && st !== 3) {
+    const idx = i * W + j;
+    if (st === 0) {
+      ca.push(a[i - 1]); cb.push(b[j - 1]);
+      st = tM[idx]; i--; j--;
+    } else if (st === 1) {
+      ca.push(a[i - 1]); cb.push('-');
+      st = tX[idx]; i--;
+    } else {
+      ca.push('-'); cb.push(b[j - 1]);
+      st = tY[idx]; j--;
+    }
   }
   if (!local) {
     while (i > 0) { ca.push(a[i - 1]); cb.push('-'); i--; }
     while (j > 0) { ca.push('-'); cb.push(b[j - 1]); j--; }
   }
   ca.reverse(); cb.reverse();
-  return { a: ca.join(''), b: cb.join(''), score: best.score, startA: i, startB: j };
+  return { a: ca.join(''), b: cb.join(''), score: bestScore, startA: i, startB: j };
 }
 
 function drawDot(seqA, seqB) {
@@ -1281,7 +1343,8 @@ function renderAlign() {
     mode,
     match: Number($('#sMatch').value) || 0,
     mism: Number($('#sMis').value) || 0,
-    gap: Number($('#sGap').value) || 0,
+    gapOpen: Number($('#sGapOpen').value) || 0,
+    gapExtend: Number($('#sGapExtend').value) || 0,
   };
   const t0 = performance.now();
   const r = alignPair(A, B, opt);

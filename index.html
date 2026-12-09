@@ -293,9 +293,10 @@
             <button class="active" data-mode="global">全局 (NW)</button>
             <button data-mode="local">局部 (SW)</button>
           </div>
-          <label class="inline-field">匹配 <input type="number" id="sMatch" value="2" min="0" max="9"></label>
-          <label class="inline-field">错配 <input type="number" id="sMis" value="-1" min="-9" max="0"></label>
-          <label class="inline-field">空位 <input type="number" id="sGap" value="-2" min="-9" max="0"></label>
+          <label class="inline-field" title="匹配得分">匹配 <input type="number" id="sMatch" value="2" min="0" max="9"></label>
+          <label class="inline-field" title="错配罚分">错配 <input type="number" id="sMis" value="-1" min="-9" max="0"></label>
+          <label class="inline-field" title="空位打开：一个 gap 的固定罚分">打开 <input type="number" id="sGapOpen" value="-4" min="-20" max="0"></label>
+          <label class="inline-field" title="空位延伸：gap 每多一个碱基的罚分">延伸 <input type="number" id="sGapExtend" value="-1" min="-9" max="0"></label>
           <span class="grow"></span>
           <button class="btn ghost" id="btnMutate">生成 B 的变异副本</button>
           <button class="btn primary" id="btnAlign">运行比对</button>
