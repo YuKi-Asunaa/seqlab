@@ -246,7 +246,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .pane { display: none; flex-direction: column; gap: 16px; }
-.pane.active { display: flex; animation: fade .26s ease both; }
+.pane.active { display: flex; animation: fade .26s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* ---------- KPI ---------- */
@@ -392,6 +392,8 @@ input[type="range"]::-moz-range-thumb {
 .orf-seq .cod .aa { font-size: 9.5px; color: #8494a4; line-height: 1.5; }
 .orf-seq .cod.start { background: #dcfce7; border-color: #86efac; }
 .orf-seq .cod.stop { background: #fee2e2; border-color: #fca5a5; }
+.orf-seq.aa3 { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+.orf-seq.aa3 .cod .aa { font-size: 8.5px; letter-spacing: -.02em; }
 
 /* ---------- 密码子矩阵 ---------- */
 .codon-grid {

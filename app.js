@@ -164,6 +164,7 @@ const state = {
   alignAuto: true,
   alignResult: null,
   mapHits: [],
+  aa3: false,
 };
 
 function activeRec() { return state.records[state.active] || null; }
@@ -581,7 +582,8 @@ function selectOrf(id) {
     const codon = nt.slice(i * 3, i * 3 + 3);
     const aa = CODON_AA[codon] || 'X';
     const cls = i === 0 ? 'start' : aa === '*' ? 'stop' : '';
-    chips.push(`<span class="cod ${cls}"><span class="nt">${codon}</span><span class="aa">${aa === '*' ? '■' : aa}</span></span>`);
+    const label = aa === '*' ? '■' : state.aa3 ? AA_NAMES[aa] || aa : aa;
+    chips.push(`<span class="cod ${cls}"><span class="nt">${codon}</span><span class="aa">${label}</span></span>`);
   }
   $('#orfMeta').textContent = `${o.strand}${o.frame} 框 · ${fmt(o.start1)}–${fmt(o.end1)} · ${o.aa} aa`;
   $('#orfDetail').innerHTML = `
@@ -592,12 +594,14 @@ function selectOrf(id) {
       <span class="chip">起始 <b>ATG</b></span>
       <span class="chip">终止 <b>${o.nt.slice(-3)}</b></span>
     </div>
-    <div class="orf-seq">${chips.join('')}${nCod > shown ? `<span class="hint" style="align-self:center;margin-left:8px">… 仅显示前 ${shown} 个密码子</span>` : ''}</div>
+    <div class="orf-seq${state.aa3 ? ' aa3' : ''}">${chips.join('')}${nCod > shown ? `<span class="hint" style="align-self:center;margin-left:8px">… 仅显示前 ${shown} 个密码子</span>` : ''}</div>
     <div class="row gap" style="margin-top:10px">
+      <button class="btn ghost" id="btnAAToggle">${state.aa3 ? '显示 1 字母' : '显示 3 字母'}</button>
       <button class="btn ghost" id="btnCopyProt">复制蛋白序列</button>
       <button class="btn ghost" id="btnCopyNt">复制核苷酸序列</button>
       <span class="hint">${rec ? rec.name : ''}</span>
     </div>`;
+  $('#btnAAToggle').addEventListener('click', () => { state.aa3 = !state.aa3; selectOrf(id); });
   $('#btnCopyProt').addEventListener('click', () => copyText(o.protein));
   $('#btnCopyNt').addEventListener('click', () => copyText(o.nt));
 }
@@ -901,6 +905,131 @@ function renderSiteTable() {
       <td><span class="pill ${end.cls}">${end.t}</span></td>
     </tr>`;
   }).join('');
+}
+
+/* ---------------- 虚拟凝胶电泳 ---------------- */
+function digestFragments(len, cutsRaw, circular) {
+  const cuts = Array.from(new Set(cutsRaw)).sort((a, b) => a - b);
+  if (!cuts.length) return [];
+  const out = [];
+  if (circular) {
+    for (let i = 0; i < cuts.length; i++) {
+      const a = cuts[i];
+      const b = cuts[(i + 1) % cuts.length];
+      out.push(b > a ? b - a : len - a + b);
+    }
+  } else {
+    let prev = 0;
+    for (const p of cuts) {
+      if (p > prev) out.push(p - prev);
+      prev = p;
+    }
+    if (prev < len) out.push(len - prev);
+  }
+  return out.filter((x) => x > 0).sort((a, b) => b - a);
+}
+
+const GEL_MARKER = [10000, 5000, 3000, 2000, 1500, 1000, 700, 500, 300, 200, 100];
+
+function renderGel() {
+  const rec = activeRec();
+  const canvas = $('#gelCanvas');
+  if (!rec || !canvas) return;
+  const { ctx, w, h } = canvasCtx(canvas);
+
+  // 用全部酶集做单酶切模拟：去重相同图谱，按切点数从多到少
+  const seq = rec.seq;
+  const seen = new Set();
+  const cands = [];
+  for (const e of ENZYMES) {
+    const ss = findSites(seq, [e], state.topology === 'circular');
+    if (!ss.length) continue;
+    const frags = digestFragments(seq.length, ss.map((s) => s.cut), state.topology === 'circular');
+    if (!frags.length) continue;
+    const key = frags.join(',');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cands.push({ name: e.n, frags });
+  }
+  cands.sort((a, b) => b.frags.length - a.frags.length || b.frags[0] - a.frags[0]);
+  const lanes = cands.slice(0, 10);
+
+  if (!lanes.length) {
+    ctx.fillStyle = '#8b9aaa';
+    ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('该序列没有可用的单酶切位点', w / 2, h / 2);
+    $('#gelHint').textContent = '无可用酶切';
+    return;
+  }
+
+  const padL = 46, padR = 10, padT = 10, padB = 26;
+  const gelX = padL, gelW = w - padL - padR;
+  const gelT = padT, gelH = h - padT - padB;
+
+  // 标尺范围（按实际片段跨度）
+  let mn = Infinity, mx = 0;
+  for (const l of lanes) for (const f of l.frags) { if (f < mn) mn = f; if (f > mx) mx = f; }
+  const lo = Math.max(20, Math.pow(10, Math.floor(Math.log10(Math.max(10, mn * 0.9)))));
+  const hi = Math.min(50000, Math.pow(10, Math.ceil(Math.log10(mx * 1.1))));
+  const yOf = (size) => gelT + ((Math.log10(hi) - Math.log10(size)) / (Math.log10(hi) - Math.log10(lo))) * gelH;
+
+  // 胶面
+  const bg = ctx.createLinearGradient(0, gelT, 0, gelT + gelH);
+  bg.addColorStop(0, '#101f2a');
+  bg.addColorStop(1, '#0a141b');
+  ctx.fillStyle = bg;
+  ctx.fillRect(gelX, gelT, gelW, gelH);
+  ctx.strokeStyle = 'rgba(120,150,175,.18)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(gelX - 0.5, gelT - 0.5, gelW + 1, gelH + 1);
+
+  // 刻度
+  ctx.font = '9px "Cascadia Mono", Consolas, monospace';
+  ctx.textAlign = 'right';
+  for (let e = Math.log10(lo); e <= Math.log10(hi) + 0.001; e++) {
+    const v = Math.pow(10, Math.round(e));
+    if (v < lo || v > hi) continue;
+    const y = yOf(v);
+    ctx.strokeStyle = 'rgba(120,150,175,.14)';
+    ctx.beginPath(); ctx.moveTo(gelX, y); ctx.lineTo(gelX + gelW, y); ctx.stroke();
+    ctx.fillStyle = 'rgba(150,180,205,.55)';
+    ctx.fillText(v >= 1000 ? (v / 1000) + 'k' : String(v), gelX - 6, y + 3);
+  }
+
+  // 泳道
+  const all = [{ name: 'M', frags: GEL_MARKER, marker: true }, ...lanes];
+  const laneW = gelW / all.length;
+  all.forEach((lane, i) => {
+    const x0 = gelX + i * laneW;
+    if (i % 2 === 0) {
+      ctx.fillStyle = 'rgba(255,255,255,.018)';
+      ctx.fillRect(x0, gelT, laneW, gelH);
+    }
+    // 分隔线
+    if (i > 0) {
+      ctx.strokeStyle = 'rgba(120,150,175,.10)';
+      ctx.beginPath(); ctx.moveTo(x0, gelT); ctx.lineTo(x0, gelT + gelH); ctx.stroke();
+    }
+    // 条带
+    for (const f of lane.frags) {
+      if (f < lo * 0.9 || f > hi * 1.05) continue;
+      const y = yOf(f);
+      const th = Math.max(2, Math.min(5, 4.6 - Math.log10(f) * 0.35));
+      const a = lane.marker ? 0.55 : 0.4 + 0.45 * Math.min(1, f / mx);
+      ctx.fillStyle = lane.marker ? `rgba(147,197,253,${a})` : `rgba(94,234,212,${a})`;
+      ctx.fillRect(x0 + Math.max(3, laneW * 0.12), y - th / 2, laneW - Math.max(6, laneW * 0.24), th);
+    }
+    // 泳道名
+    ctx.fillStyle = lane.marker ? 'rgba(147,197,253,.8)' : 'rgba(170,200,220,.75)';
+    ctx.font = '9.5px "Cascadia Mono", Consolas, monospace';
+    ctx.textAlign = 'center';
+    const label = lane.name.length > 8 ? lane.name.slice(0, 8) : lane.name;
+    ctx.fillText(label, x0 + laneW / 2, gelT + gelH + 14);
+  });
+
+  ctx.textAlign = 'left';
+  $('#gelHint').textContent = `${lanes.length} 种酶 · 单酶切模拟 · ${state.topology === 'circular' ? '环状' : '线性'}`;
 }
 
 /* ---------------- 密码子 ---------------- */
@@ -1286,6 +1415,7 @@ function renderActiveTab() {
     $('#stripHint').textContent = `等宽压缩显示 · ${fmt(st.len)} bp`;
   } else if (state.tab === 'enzyme') {
     renderEnzyme();
+    renderGel();
   } else if (state.tab === 'codon') {
     renderCodon();
   } else if (state.tab === 'align') {
